@@ -1,0 +1,27 @@
+# Native Linux Docker Compose (for Linux Mint / Ubuntu / Arch)
+# Passes host Wi-Fi network, X11 display, and PipeWire/PulseAudio socket directly
+# so Docker runs RemotePlus natively on Linux without needing a separate host bridge.
+#
+# Usage on Linux Mint:
+#   xhost +local:docker
+#   UID_NUM=$(id -u) docker compose -f docker-compose.linux.yml up --build
+
+services:
+  remoteplus-linux:
+    build:
+      context: ./tv-box-host
+      dockerfile: Dockerfile.linux
+    container_name: remoteplus-linux
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      - DISPLAY=${DISPLAY:-:0}
+      - XDG_SESSION_TYPE=${XDG_SESSION_TYPE:-x11}
+      - PULSE_SERVER=unix:/run/user/${UID_NUM:-1000}/pulse/native
+      - REMOTEPLUS_APPS_PATH=/app/data/apps.json
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - /run/user/${UID_NUM:-1000}/pulse:/run/user/${UID_NUM:-1000}/pulse:rw
+      - ./tv-box-host/data:/app/data
+      - ./tv-box-host/.certs:/app/.certs
+      - ./tv-box-host/web_remote:/app/web_remote:ro

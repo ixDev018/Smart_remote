@@ -11,6 +11,9 @@ tv-box-host/data/
 desktop-launcher/build/
 desktop-launcher/dist/
 desktop-launcher/*.spec
+tv-box-host/build/
+tv-box-host/dist/
+tv-box-host/*.spec
 remoteplus-launcher.log
 
 # Android / Gradle

@@ -1,0 +1,24 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      pulseaudio-utils \
+      libportaudio2 \
+      libx11-6 \
+      libxtst6 \
+      xdg-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY main.py server.py bridge_hub.py tls_helper.py discovery.py input_controller.py audio_receiver.py ./
+COPY web_remote/ ./web_remote/
+
+RUN mkdir -p /app/data /app/.certs
+
+CMD ["python", "main.py", "--no-wizard"]

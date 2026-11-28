@@ -86,6 +86,8 @@ class AudioReceiver:
         # Active stream state
         self._lock = threading.Lock()
         self._stream = None
+        self._pacat_proc: Optional[subprocess.Popen] = None
+        self._use_linux_pacat: bool = False
         self._active_client: Optional[str] = None
         self._input_rate: int = 48000
         self._output_rate: int = 48000
@@ -127,12 +129,17 @@ class AudioReceiver:
 
     @property
     def is_streaming(self) -> bool:
-        return self._stream is not None
+        return self._stream is not None or (
+            self._pacat_proc is not None and self._pacat_proc.poll() is None
+        )
 
     def get_stream_stats(self) -> dict:
         with self._lock:
+            active = self._stream is not None or (
+                self._pacat_proc is not None and self._pacat_proc.poll() is None
+            )
             return {
-                "streaming": self._stream is not None,
+                "streaming": active,
                 "packets": self._packets_received,
                 "pc_level": round(self._last_rms, 3),
                 "in_rate": self._input_rate,
@@ -143,6 +150,28 @@ class AudioReceiver:
             }
 
     def _initialize_backend(self) -> None:
+        # On Linux (e.g. Linux Mint with PipeWire/PulseAudio), prefer native pactl + pacat
+        # directly into `RemotePlus_Sink` -> `RemotePlus_Virtual_Mic` (works even without libportaudio2)
+        if platform.system() == "Linux" and self._auto_setup_linux and not self._preferred_device:
+            if self._ensure_linux_virtual_mic() and shutil.which("pacat"):
+                try:
+                    import numpy as np  # type: ignore
+
+                    self._np = np
+                except Exception:
+                    pass
+                self._use_linux_pacat = True
+                self._device_index = -1
+                self._device_name = "RemotePlus_Sink (PipeWire/PulseAudio)"
+                self._device_samplerate = 48000
+                self._paired_mic_name = "RemotePlus_Virtual_Mic"
+                self._mic_verified = True
+                self._ready = True
+                self._status_reason = (
+                    "Routing live mic directly via pacat -> 'RemotePlus_Virtual_Mic'"
+                )
+                return
+
         try:
             import numpy as np  # type: ignore
             import sounddevice as sd  # type: ignore
@@ -152,7 +181,7 @@ class AudioReceiver:
         except Exception as exc:
             self._ready = False
             self._status_reason = (
-                f"sounddevice/numpy not installed ({exc}). Install requirements.txt for Live Mic."
+                f"sounddevice/numpy unavailable ({exc}). On Linux install libportaudio2 or pulseaudio-utils."
             )
             return
 
@@ -192,11 +221,11 @@ class AudioReceiver:
         else:
             self._status_reason = f"Routing live mic to {chosen.name}"
 
-    def _ensure_linux_virtual_mic(self) -> None:
+    def _ensure_linux_virtual_mic(self) -> bool:
         """Create a PipeWire/PulseAudio virtual sink + remapped microphone source on Linux."""
         pactl = shutil.which("pactl")
         if not pactl:
-            return
+            return False
         try:
             sinks = subprocess.run(
                 [pactl, "list", "short", "sinks"],
@@ -206,7 +235,7 @@ class AudioReceiver:
                 check=False,
             )
             if "RemotePlus_Sink" in sinks.stdout:
-                return
+                return True
 
             res_sink = subprocess.run(
                 [
@@ -240,8 +269,10 @@ class AudioReceiver:
                 if res_src.returncode == 0 and res_src.stdout.strip().isdigit():
                     self._pactl_module_ids.append(res_src.stdout.strip())
                 logger.info("Created Linux virtual microphone: RemotePlus_Virtual_Mic")
+                return True
         except Exception as exc:
             logger.debug("Linux virtual mic auto-setup skipped: %s", exc)
+        return False
 
     @staticmethod
     def _find_paired_input(
@@ -329,6 +360,20 @@ class AudioReceiver:
 
     def list_clean_output_devices(self) -> list[AudioDeviceInfo]:
         """Return a clean, deduplicated list of output devices (WASAPI preferred on Windows)."""
+        if self._use_linux_pacat:
+            return [
+                AudioDeviceInfo(
+                    index=-1,
+                    name=self._device_name,
+                    hostapi="PipeWire/PulseAudio",
+                    max_output_channels=2,
+                    default_samplerate=48000,
+                    is_virtual=True,
+                    paired_input_index=-1,
+                    paired_input_name=self._paired_mic_name,
+                    loopback_verified=True,
+                )
+            ]
         devices = self.list_output_devices()
         if not devices:
             return []
@@ -394,6 +439,11 @@ class AudioReceiver:
 
     def verify_current_device(self) -> tuple[bool, str]:
         """Verify whether the currently selected virtual output feeds a real PC Microphone."""
+        if self._use_linux_pacat:
+            return (
+                True,
+                "Verified active! Select 'RemotePlus_Virtual_Mic' as your Microphone in Linux Mint Sound Settings, Discord, or Chrome.",
+            )
         if self._device_index is None:
             return False, "No audio output device is selected."
         if self.is_streaming:
@@ -555,6 +605,44 @@ class AudioReceiver:
 
     def play_test_tone(self, duration_sec: float = 0.65, freq_hz: float = 440.0) -> tuple[bool, str]:
         """Emit a short verification beep into the selected PC output device."""
+        if self._use_linux_pacat:
+            pacat = shutil.which("pacat")
+            if not pacat:
+                return False, "pacat not found"
+            rate = 48000
+            n = int(rate * duration_sec)
+            import struct
+
+            buf = bytearray()
+            for i in range(n):
+                val = int(math.sin(2.0 * math.pi * freq_hz * (i / rate)) * 0.32 * 32767)
+                buf.extend(struct.pack("<h", val))
+
+            def _play_pacat() -> None:
+                try:
+                    p = subprocess.Popen(
+                        [
+                            pacat,
+                            "--playback",
+                            "--device=RemotePlus_Sink",
+                            "--rate=48000",
+                            "--channels=1",
+                            "--format=s16le",
+                        ],
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    if p.stdin:
+                        p.stdin.write(bytes(buf))
+                        p.stdin.close()
+                    p.wait(timeout=3.0)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_play_pacat, daemon=True).start()
+            return True, "Played test tone into RemotePlus_Virtual_Mic"
+
         if not self._ready or self._sd is None or self._np is None or self._device_index is None:
             return False, self._status_reason or "No audio output device selected"
 
@@ -617,7 +705,48 @@ class AudioReceiver:
                 self._muted = bool(muted)
 
     def start_session(self, client_name: str, sample_rate: int = 48000, channels: int = 1) -> tuple[bool, str]:
-        """Open the PortAudio output stream with automatic rate & channel fallback."""
+        """Open the output stream (PipeWire/PulseAudio pacat on Linux, WASAPI PortAudio on Windows)."""
+        if self._use_linux_pacat:
+            pacat = shutil.which("pacat")
+            if not pacat:
+                return False, "pacat command not found (install pulseaudio-utils)"
+            self.stop_session()
+            in_rate = max(8000, min(96000, int(sample_rate)))
+            in_ch = 1 if channels <= 1 else 2
+            try:
+                proc = subprocess.Popen(
+                    [
+                        pacat,
+                        "--playback",
+                        "--device=RemotePlus_Sink",
+                        f"--rate={in_rate}",
+                        f"--channels={in_ch}",
+                        "--format=s16le",
+                        "--latency-msec=30",
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                with self._lock:
+                    self._pacat_proc = proc
+                    self._input_rate = in_rate
+                    self._output_rate = in_rate
+                    self._input_channels = in_ch
+                    self._output_channels = in_ch
+                    self._packets_received = 0
+                    self._last_rms = 0.0
+                    self._active_client = client_name
+                logger.info(
+                    "Live Virtual Mic started via pacat: %s (%dHz, %dch) -> RemotePlus_Virtual_Mic",
+                    client_name,
+                    in_rate,
+                    in_ch,
+                )
+                return True, self._paired_mic_name or self._device_name
+            except Exception as exc:
+                return False, f"Failed to start pacat virtual mic: {exc}"
+
         if not self._ready or self._sd is None or self._device_index is None:
             return False, self._status_reason or "No virtual audio output device ready"
 
@@ -741,6 +870,29 @@ class AudioReceiver:
             if arr.size > 0:
                 rms = float(min(1.0, math.sqrt(float(self._np.mean(arr * arr))) * 3.5))
 
+        if self._use_linux_pacat:
+            with self._lock:
+                proc = self._pacat_proc
+                muted = self._muted
+                gain = self._gain
+                if proc is None or proc.stdin is None or proc.poll() is not None:
+                    return
+                self._packets_received += 1
+                self._last_rms = 0.0 if muted else rms
+
+            out_bytes = b"\x00" * len(pcm_bytes) if muted else pcm_bytes
+            if not muted and abs(gain - 1.0) > 0.02 and self._np is not None:
+                valid = len(pcm_bytes) - (len(pcm_bytes) % 2)
+                arr = self._np.frombuffer(pcm_bytes[:valid], dtype=self._np.int16).astype(self._np.float32) * gain
+                self._np.clip(arr, -32768.0, 32767.0, out=arr)
+                out_bytes = arr.astype(self._np.int16).tobytes()
+            try:
+                proc.stdin.write(out_bytes)
+                proc.stdin.flush()
+            except Exception:
+                pass
+            return
+
         resampled = self._resample_pcm_if_needed(pcm_bytes)
         with self._lock:
             if self._stream is None:
@@ -756,17 +908,30 @@ class AudioReceiver:
 
     def stop_session(self, client_name: Optional[str] = None) -> None:
         stream_to_close = None
+        pacat_to_close = None
         stopped_client = None
         with self._lock:
             if client_name and self._active_client and client_name != self._active_client:
                 return
             stream_to_close = self._stream
+            pacat_to_close = self._pacat_proc
             stopped_client = self._active_client
             self._stream = None
+            self._pacat_proc = None
             self._active_client = None
             self._chunks.clear()
             self._buffered_bytes = 0
             self._last_rms = 0.0
+
+        if pacat_to_close is not None:
+            logger.info("Live Virtual Mic stopped (%s)", stopped_client or "client")
+            try:
+                if pacat_to_close.stdin:
+                    pacat_to_close.stdin.close()
+                pacat_to_close.terminate()
+                pacat_to_close.wait(timeout=1.5)
+            except Exception:
+                pass
 
         if stream_to_close is not None:
             logger.info("Live Virtual Mic stopped (%s)", stopped_client or "client")

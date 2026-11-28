@@ -11,12 +11,12 @@ cryptography>=43.0.0
 # Cross-platform virtual mouse & keyboard injection (Windows 11 + Linux X11)
 pynput>=1.7.7
 
-# Live Virtual Microphone PCM playback/routing (VB-Cable on Windows / PipeWire on Linux)
+# Live Virtual Microphone PCM playback/routing (VB-Cable/Sonar on Windows; pacat/PipeWire on Linux)
 sounddevice>=0.5.1
 numpy>=1.26.0
 
-# Linux Wayland virtual input support (optional; never installed on Windows)
-python-uinput>=1.0.1; sys_platform == "linux"
+# Optional Linux Wayland-only kernel input (requires gcc + libudev-dev; Linux Mint X11 uses pynput above):
+#   pip install python-uinput
 
 # Automated test suite
 pytest>=8.3.0

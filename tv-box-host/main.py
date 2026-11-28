@@ -39,6 +39,23 @@ from tls_helper import ensure_local_tls_cert
 BASE_DIR = Path(__file__).resolve().parent
 
 
+def get_bundle_dir() -> Path:
+    """Return directory containing bundled read-only assets (works in dev and PyInstaller binary)."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(meipass)
+    return BASE_DIR
+
+
+def get_runtime_data_dir() -> Path:
+    """Return writable directory for apps.json, .certs, and host ID."""
+    if getattr(sys, "frozen", False):
+        cfg = Path.home() / ".config" / "remoteplus"
+        cfg.mkdir(parents=True, exist_ok=True)
+        return cfg
+    return BASE_DIR
+
+
 def print_terminal_qr(url: str) -> None:
     """Render a crisp scannable QR code in the terminal for instant phone pairing."""
     try:
@@ -252,15 +269,18 @@ def main(argv: list[str] | None = None) -> int:
     os_name = os.environ.get("REMOTEPLUS_HOST_OS", "").strip() or platform.system()
     session_type = "bridge" if bridge_mode else detect_session_type()
 
+    bundle_dir = get_bundle_dir()
+    runtime_dir = get_runtime_data_dir()
+
     apps_path_env = os.environ.get("REMOTEPLUS_APPS_PATH", "").strip()
-    apps_path = Path(apps_path_env) if apps_path_env else (BASE_DIR / "apps.json")
+    apps_path = Path(apps_path_env) if apps_path_env else (runtime_dir / "apps.json")
     apps_path.parent.mkdir(parents=True, exist_ok=True)
     host_id = load_or_create_host_id(apps_path.parent)
 
     tls_pair = None
     active_https_port: int | None = None
     if not args.no_https and args.https_port > 0:
-        tls_pair = ensure_local_tls_cert(BASE_DIR / ".certs", lan_ip, host_name)
+        tls_pair = ensure_local_tls_cert(runtime_dir / ".certs", lan_ip, host_name)
         if tls_pair is not None:
             active_https_port = args.https_port
 
@@ -285,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
         https_port=active_https_port,
         mode="docker-bridge" if bridge_mode else "headless",
         apps_path=apps_path,
-        web_remote_dir=BASE_DIR / "web_remote",
+        web_remote_dir=bundle_dir / "web_remote",
         os_name_override=os_name,
         session_type_override=session_type,
     )
