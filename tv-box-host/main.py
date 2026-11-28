@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import platform
 import socket
 import sys
@@ -23,6 +24,7 @@ from pathlib import Path
 import uvicorn
 
 from audio_receiver import AudioReceiver
+from bridge_hub import BridgeAudioProxy, BridgeHub, BridgeInputController
 from discovery import (
     DiscoveryBroadcaster,
     HostAdvertisement,
@@ -38,17 +40,73 @@ BASE_DIR = Path(__file__).resolve().parent
 
 
 def print_terminal_qr(url: str) -> None:
-    """Render an ASCII QR code in the terminal for instant mobile browser pairing."""
+    """Render a crisp scannable QR code in the terminal for instant phone pairing."""
     try:
         import qrcode  # type: ignore
 
-        qr = qrcode.QRCode(border=1)
+        qr = qrcode.QRCode(
+            version=None,
+            error_correction=qrcode.constants.ERROR_CORRECT_L,
+            border=2,
+        )
         qr.add_data(url)
         qr.make(fit=True)
-        print("\nScan with phone camera for instant remote (or open RemotePlus Android app):")
+        print("\n  [ SCAN THIS QR CODE WITH YOUR PHONE CAMERA ]")
         qr.print_ascii(invert=True)
     except Exception:
-        print(f"\nOpen in mobile browser: {url}")
+        print(f"\n  Open in mobile browser: {url}")
+
+
+def print_wizard_manual(
+    host_name: str,
+    os_name: str,
+    session_type: str,
+    input_backend: str,
+    http_url: str,
+    https_url: str | None,
+    wizard_url: str,
+    audio_receiver: AudioReceiver,
+) -> None:
+    """Print a clear step-by-step Quick Start Wizard & Manual directly in the terminal."""
+    print()
+    print("=" * 74)
+    print(f"  REMOTEPLUS PAIRING WIZARD & MANUAL  —  {host_name}")
+    print("=" * 74)
+    print(f"  OS / Input     : {os_name} ({session_type}) · {input_backend}")
+    print(f"  Wi-Fi Discovery: mDNS (_linuxtv._tcp.local.) + UDP :{UDP_DISCOVERY_PORT}")
+    print(f"  Desktop Wizard : {wizard_url}")
+    print("-" * 74)
+    print("  STEP 1 · PAIR YOUR PHONE (same Wi-Fi network)")
+    if https_url:
+        print(f"    • Phone Browser (with Live Mic) : {https_url}")
+        print("      (Tap 'Advanced -> Proceed' once to unlock phone microphone access)")
+    print(f"    • Phone Browser (fast HTTP)     : {http_url}")
+    print("    • RemotePlus Android App        : Auto-discovers this PC automatically")
+    print()
+    print("  STEP 2 · LANDSCAPE TOUCHPAD & KEYBOARD CONTROLS")
+    print("    • Rotate phone sideways for Split Deck (PC Keyboard + Touchpad)")
+    print("    • Tap [Split | Pad | Keys | TV & Mic] in top bar · [⇄] swaps sides")
+    print("    • Touchpad : 1F move · Tap click · 2F tap right-click · 2F scroll")
+    print("                 Double-tap & hold to drag · [⛶] locks fullscreen landscape")
+    print("    • Keyboard : Tap Shift/Ctrl/Alt/Win for 1-shot, double-tap to lock")
+    print("                 [Fn] = F1-F12 & shortcuts · [Sym] = symbols")
+    print()
+    print("  STEP 3 · PHONE AS WIRELESS PC MICROPHONE")
+    if audio_receiver.is_ready and audio_receiver.paired_mic_name:
+        badge = "VERIFIED ✓" if audio_receiver.mic_verified else "UNVERIFIED"
+        print(f"    • Status       : {badge}")
+        print(f"    • Pick in Apps : {audio_receiver.paired_mic_name}")
+        print("    • On phone     : Open TV & Mic tab -> tap 'Go Live'")
+    elif audio_receiver.is_ready:
+        print(f"    • Output       : {audio_receiver.device_name}")
+    else:
+        print(f"    • Status       : STANDBY ({audio_receiver.status_reason})")
+        if os_name == "Windows":
+            print("    • Dedicated Mic: Run .\\setup_virtual_mic.ps1 (Admin PowerShell)")
+    print()
+    print("  STEP 4 · QUICK LAUNCH APPS")
+    print("    • In TV & Mic tab, type any URL in [Go ↗] or tap [+ Add] / [Edit]")
+    print("=" * 74)
 
 
 def print_audio_devices() -> None:
@@ -116,6 +174,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Disable printing the terminal QR code on startup",
     )
     parser.add_argument(
+        "--no-wizard",
+        action="store_true",
+        help="Do not auto-open the visual Pairing Wizard & QR page in the PC browser",
+    )
+    parser.add_argument(
+        "--bridge-mode",
+        action="store_true",
+        help="Run server in Docker Hybrid Bridge mode (delegates input/mic/launch to RemotePlus.exe)",
+    )
+    parser.add_argument(
         "--log-level",
         default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
@@ -178,78 +246,103 @@ def main(argv: list[str] | None = None) -> int:
         print_audio_devices()
         return 0
 
-    lan_ip = get_local_ip()
-    host_id = load_or_create_host_id(BASE_DIR)
-    os_name = platform.system()
-    session_type = detect_session_type()
+    bridge_mode = args.bridge_mode or os.environ.get("REMOTEPLUS_BRIDGE_MODE", "").strip() in ("1", "true", "yes")
+    lan_ip = os.environ.get("REMOTEPLUS_HOST_IP", "").strip() or get_local_ip()
+    host_name = os.environ.get("REMOTEPLUS_HOST_NAME", "").strip() or args.name
+    os_name = os.environ.get("REMOTEPLUS_HOST_OS", "").strip() or platform.system()
+    session_type = "bridge" if bridge_mode else detect_session_type()
+
+    apps_path_env = os.environ.get("REMOTEPLUS_APPS_PATH", "").strip()
+    apps_path = Path(apps_path_env) if apps_path_env else (BASE_DIR / "apps.json")
+    apps_path.parent.mkdir(parents=True, exist_ok=True)
+    host_id = load_or_create_host_id(apps_path.parent)
 
     tls_pair = None
     active_https_port: int | None = None
     if not args.no_https and args.https_port > 0:
-        tls_pair = ensure_local_tls_cert(BASE_DIR / ".certs", lan_ip, args.name)
+        tls_pair = ensure_local_tls_cert(BASE_DIR / ".certs", lan_ip, host_name)
         if tls_pair is not None:
             active_https_port = args.https_port
 
-    input_controller = create_input_controller(dry_run=args.dry_run)
-    audio_receiver = AudioReceiver(
-        preferred_device=args.audio_device,
-        allow_monitor_fallback=args.audio_monitor,
-    )
+    bridge_hub: BridgeHub | None = None
+    if bridge_mode:
+        bridge_token = os.environ.get("REMOTEPLUS_BRIDGE_TOKEN", "").strip()
+        bridge_hub = BridgeHub(expected_token=bridge_token)
+        input_controller = BridgeInputController(bridge_hub)
+        audio_receiver = BridgeAudioProxy(bridge_hub)
+    else:
+        input_controller = create_input_controller(dry_run=args.dry_run)
+        audio_receiver = AudioReceiver(
+            preferred_device=args.audio_device,
+            allow_monitor_fallback=args.audio_monitor,
+        )
 
     config = HostConfig(
         host_id=host_id,
-        name=args.name,
+        name=host_name,
         ip=lan_ip,
         port=args.port,
         https_port=active_https_port,
-        mode="headless",
-        apps_path=BASE_DIR / "apps.json",
+        mode="docker-bridge" if bridge_mode else "headless",
+        apps_path=apps_path,
         web_remote_dir=BASE_DIR / "web_remote",
+        os_name_override=os_name,
+        session_type_override=session_type,
     )
 
     app = create_app(
         config=config,
         input_controller=input_controller,
         audio_receiver=audio_receiver,
+        bridge_hub=bridge_hub,
     )
 
-    broadcaster = DiscoveryBroadcaster(
-        ad=HostAdvertisement(
-            host_id=host_id,
-            name=args.name,
-            ip=lan_ip,
-            port=args.port,
-            os_name=os_name,
-            session_type=session_type,
-        ),
-        mic_status_provider=lambda: (audio_receiver.is_ready, audio_receiver.device_name),
-    )
-    broadcaster.start()
+    broadcaster: DiscoveryBroadcaster | None = None
+    if not bridge_mode:
+        broadcaster = DiscoveryBroadcaster(
+            ad=HostAdvertisement(
+                host_id=host_id,
+                name=host_name,
+                ip=lan_ip,
+                port=args.port,
+                os_name=os_name,
+                session_type=session_type,
+            ),
+            mic_status_provider=lambda: (audio_receiver.is_ready, audio_receiver.device_name),
+        )
+        broadcaster.start()
 
     http_url = f"http://{lan_ip}:{args.port}"
     https_url = f"https://{lan_ip}:{active_https_port}" if active_https_port else None
+    wizard_url = f"http://127.0.0.1:{args.port}/setup"
 
-    print("=" * 72)
-    print(f"  RemotePlus Wi-Fi Receiver Host  ({args.name})")
-    print("=" * 72)
-    print(f"  HTTP  Remote   : {http_url}")
-    if https_url:
-        print(f"  HTTPS Mic URL  : {https_url}   (use this in phone browser for Live Mic!)")
-    print(f"  OS / Session   : {os_name} ({session_type})")
-    print(f"  Input Backend  : {input_controller.backend_name}")
-    print(f"  Wi-Fi Discovery: mDNS (_linuxtv._tcp.local.) + UDP :{UDP_DISCOVERY_PORT}")
-    if audio_receiver.is_ready:
-        if audio_receiver.paired_mic_name:
-            badge = "VERIFIED ✓" if audio_receiver.mic_verified else "UNVERIFIED"
-            print(f"  Virtual Mic    : {badge} -> {audio_receiver.device_name}")
-            print(f"  Pick as PC Mic : {audio_receiver.paired_mic_name}")
-        else:
-            print(f"  Virtual Mic    : READY -> {audio_receiver.device_name}")
-    else:
-        print(f"  Virtual Mic    : STANDBY ({audio_receiver.status_reason})")
-    print("=" * 72)
+    print_wizard_manual(
+        host_name=host_name,
+        os_name=os_name,
+        session_type=session_type,
+        input_backend=input_controller.backend_name,
+        http_url=http_url,
+        https_url=https_url,
+        wizard_url=wizard_url,
+        audio_receiver=audio_receiver,
+    )
     if not args.no_qr:
         print_terminal_qr(https_url or http_url)
+
+    if not args.no_wizard and not bridge_mode:
+        import threading
+        import webbrowser
+
+        def _open_wizard_delayed() -> None:
+            import time
+
+            time.sleep(0.9)
+            try:
+                webbrowser.open(wizard_url)
+            except Exception:
+                pass
+
+        threading.Thread(target=_open_wizard_delayed, name="RemotePlus-OpenWizard", daemon=True).start()
 
     try:
         asyncio.run(
@@ -265,7 +358,8 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        broadcaster.stop()
+        if broadcaster is not None:
+            broadcaster.stop()
         audio_receiver.close()
         input_controller.close()
 

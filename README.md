@@ -69,7 +69,23 @@ RemotePlus/
 
 ---
 
-## Setup & Running — Windows 11 (PowerShell)
+## Quick Start — Windows 11 Double-Click App (`RemotePlus.exe` + Docker)
+
+**Option 3 Hybrid Mode** lets **Docker** manage all web/server/TLS dependencies (`FastAPI`, `Uvicorn`, `cryptography`, `qrcode`, PWA UI) inside `remoteplus-server`, while **`RemotePlus.exe`** runs quietly in your Windows System Tray as the launcher, Wi-Fi discovery broadcaster, and native Windows hardware bridge (mouse/keyboard `pynput`, verified WASAPI wireless mic, and desktop browser launching):
+
+1. Ensure **Docker Desktop** is installed on Windows 11.
+2. Allow local Wi-Fi ports once in Admin PowerShell (see Firewall commands below).
+3. **Double-click `RemotePlus.exe`** in the root folder (`d:\repoD\RemotePlus\RemotePlus.exe`):
+   - Automatically starts Docker (`docker compose up -d`), detects your real Wi-Fi IP, starts Wi-Fi mDNS/UDP discovery, connects the hardware bridge, and pops open the **Pairing Wizard & Scannable QR Code** (`http://127.0.0.1:8765/setup`)!
+   - Right-click the **RemotePlus** icon in your taskbar tray anytime to reopen the QR Wizard, verify your wireless mic loopback, rebuild Docker, or quit (which stops the Docker container cleanly).
+4. To rebuild `RemotePlus.exe` after editing launcher code:
+   ```powershell
+   .\desktop-launcher\build_exe.ps1
+   ```
+
+---
+
+## Setup & Running — Standalone Python Mode (Windows 11 PowerShell)
 
 ### 1. Create Virtual Environment & Install Dependencies
 ```powershell

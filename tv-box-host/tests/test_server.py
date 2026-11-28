@@ -14,6 +14,7 @@ if str(HOST_DIR) not in sys.path:
     sys.path.insert(0, str(HOST_DIR))
 
 from audio_receiver import AudioDeviceInfo, AudioReceiver
+from bridge_hub import BridgeAudioProxy, BridgeHub, BridgeInputController
 from discovery import DiscoveryBroadcaster, HostAdvertisement
 from input_controller import InputController, NullInputBackend
 from server import HostConfig, create_app
@@ -131,9 +132,18 @@ def test_subpixel_mouse_and_scroll_accumulation():
 def test_pwa_routes_and_api_info(tmp_path: Path):
     client, _, _, _, _ = _make_test_env(tmp_path)
 
-    for path in ("/", "/style.css", "/app.js", "/mic-worklet.js", "/manifest.json", "/sw.js", "/icon.svg"):
+    for path in ("/", "/setup", "/style.css", "/app.js", "/mic-worklet.js", "/manifest.json", "/sw.js", "/icon.svg"):
         resp = client.get(path)
         assert resp.status_code == 200, f"{path} failed with {resp.status_code}"
+
+    qr_http = client.get("/api/qr.svg?mode=http")
+    assert qr_http.status_code == 200
+    assert "image/svg+xml" in qr_http.headers["content-type"]
+    assert "<svg" in qr_http.text and "#ffffff" in qr_http.text
+
+    qr_auto = client.get("/api/qr.svg?mode=auto")
+    assert qr_auto.status_code == 200
+    assert "<svg" in qr_auto.text
 
     info = client.get("/api/info").json()
     assert info["id"] == "rp-test-001"
@@ -320,6 +330,128 @@ def test_local_tls_certificate_generation(tmp_path: Path):
     # Second call reuses cached cert
     pair2 = ensure_local_tls_cert(tmp_path / ".certs", "192.168.1.50", "TEST-PC")
     assert pair2 == pair
+
+
+def test_docker_bridge_mode_control_rpc_and_audio_relay(tmp_path: Path):
+    """Real end-to-end TCP test: Uvicorn (Docker bridge mode) <-> HostBridgeClient <-> Phone WS."""
+    import asyncio
+    import threading
+    import time
+    import httpx
+    import uvicorn
+    import websockets
+
+    launcher_dir = HOST_DIR.parent / "desktop-launcher"
+    if str(launcher_dir) not in sys.path:
+        sys.path.insert(0, str(launcher_dir))
+    from host_bridge import HostBridgeClient
+
+    # Pick a free local port
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+
+    hub = BridgeHub(expected_token="secret-bridge-token")
+    config = HostConfig(
+        host_id="rp-docker-001",
+        name="DOCKER-PC",
+        ip="192.168.1.50",
+        port=port,
+        https_port=8443,
+        mode="docker-bridge",
+        apps_path=tmp_path / "apps.json",
+        web_remote_dir=HOST_DIR / "web_remote",
+    )
+    app = create_app(
+        config=config,
+        input_controller=BridgeInputController(hub),
+        audio_receiver=BridgeAudioProxy(hub),
+        bridge_hub=hub,
+    )
+
+    uv_config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(uv_config)
+    srv_thread = threading.Thread(target=server.run, daemon=True)
+    srv_thread.start()
+
+    # Wait for server socket
+    deadline = time.monotonic() + 5.0
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started
+
+    fake_backend = NullInputBackend()
+    fake_input = InputController(fake_backend)
+    fake_audio = FakeAudioReceiver(ready=True, device_name="SteelSeries Sonar - Microphone")
+
+    bridge = HostBridgeClient(
+        server_host="127.0.0.1",
+        server_port=port,
+        token="secret-bridge-token",
+        input_controller=fake_input,
+        audio_receiver=fake_audio,
+    )
+    bridge.start()
+
+    try:
+        # Wait for HostBridgeClient to connect and announce bridge_hello
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            info = httpx.get(f"http://127.0.0.1:{port}/api/info", timeout=2.0).json()
+            if info.get("bridge_connected") and info.get("mic_ready"):
+                break
+            time.sleep(0.05)
+
+        assert info["bridge_mode"] is True
+        assert info["bridge_connected"] is True
+        assert info["mic_ready"] is True
+        assert info["mic_paired_input"] == "CABLE Output (Test)"
+
+        # Verify RPC endpoints flow Docker -> HostBridgeClient -> Docker
+        devs = httpx.get(f"http://127.0.0.1:{port}/api/audio/devices", timeout=3.0).json()
+        assert len(devs["devices"]) == 2
+        verify = httpx.post(f"http://127.0.0.1:{port}/api/audio/verify", timeout=3.0).json()
+        assert verify["verified"] is True
+        tone = httpx.post(f"http://127.0.0.1:{port}/api/audio/test-tone", timeout=3.0).json()
+        assert tone["ok"] is True
+        assert fake_audio.tone_played == 1
+
+        # Verify Phone WS -> Docker -> HostBridgeClient input & live PCM audio relay
+        async def _exercise_phone():
+            # Reject invalid bridge token
+            try:
+                async with websockets.connect(f"ws://127.0.0.1:{port}/ws/bridge/control?token=bad"):
+                    assert False, "Should have rejected invalid bridge token"
+            except Exception:
+                pass
+
+            async with websockets.connect(f"ws://127.0.0.1:{port}/ws") as phone_ws:
+                assert json.loads(await phone_ws.recv())["type"] == "apps"
+                assert json.loads(await phone_ws.recv())["type"] == "host_info"
+                await phone_ws.send(json.dumps({"type": "move", "dx": 9.0, "dy": -4.0}))
+                await phone_ws.send(json.dumps({"type": "key", "code": "ENTER"}))
+                await phone_ws.send(json.dumps({"type": "text", "value": "docker ok"}))
+                await asyncio.sleep(0.15)
+
+            async with websockets.connect(
+                f"ws://127.0.0.1:{port}/ws/audio?rate=48000&channels=1&client=Phone"
+            ) as audio_ws:
+                ready = json.loads(await audio_ws.recv())
+                assert ready["type"] == "ready"
+                await audio_ws.send(b"\x11\x22" * 480)
+                await asyncio.sleep(0.15)
+
+        asyncio.run(_exercise_phone())
+
+        assert ("move", 9, -4) in fake_backend.events
+        assert ("key", "ENTER") in fake_backend.events
+        assert ("text", "docker ok") in fake_backend.events
+        assert fake_audio.received_pcm == [b"\x11\x22" * 480]
+    finally:
+        bridge.stop()
+        server.should_exit = True
+        srv_thread.join(timeout=3.0)
 
 
 def test_udp_lan_discovery_beacon():

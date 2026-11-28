@@ -32,6 +32,10 @@
   const btnHintLandscape = $("btnHintLandscape");
   const offlineBanner = $("offlineBanner");
   const btnReconnectNow = $("btnReconnectNow");
+  const landscapeGate = $("landscapeGate");
+  const gateTapArea = $("gateTapArea");
+  const gateStatusMsg = $("gateStatusMsg");
+  const btnGateSkip = $("btnGateSkip");
   const toastEl = $("toast");
 
   const imeOverlay = $("imeOverlay");
@@ -1806,25 +1810,116 @@
     applySwapSides();
   });
 
-  async function requestLandscapeFullscreen() {
-    haptic(12);
-    try {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen();
-      } else if (document.fullscreenElement && document.exitFullscreen) {
-        await document.exitFullscreen();
-        return;
+  let gateUserBypassed = false;
+
+  function isMobileDevice() {
+    return (
+      window.matchMedia("(pointer: coarse)").matches ||
+      Math.min(window.screen?.width || window.innerWidth, window.screen?.height || window.innerHeight) <= 600
+    );
+  }
+
+  function isLandscapeNow() {
+    return window.innerWidth >= window.innerHeight;
+  }
+
+  function supportsFullscreenApi() {
+    const el = document.documentElement;
+    return Boolean(el.requestFullscreen || el.webkitRequestFullscreen);
+  }
+
+  function evaluateLandscapeGate() {
+    // Native Android app already locks immersive sensorLandscape automatically
+    if (hasAndroidBridge() || !isMobileDevice() || gateUserBypassed) {
+      landscapeGate.hidden = true;
+      return;
+    }
+
+    const inLandscape = isLandscapeNow();
+    const inFullscreen = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    const isStandalonePwa =
+      window.matchMedia("(display-mode: fullscreen)").matches ||
+      window.matchMedia("(display-mode: standalone)").matches ||
+      window.navigator.standalone === true;
+
+    // Require landscape ALWAYS; also prompt for 1-tap fullscreen on Android Chrome browsers on first open
+    const needsFullscreenPrompt =
+      supportsFullscreenApi() && !inFullscreen && !isStandalonePwa && sessionStorage.getItem("rp_fs_entered") !== "1";
+
+    if (!inLandscape || needsFullscreenPrompt) {
+      if (!inLandscape && !supportsFullscreenApi()) {
+        gateStatusMsg.innerHTML =
+          "Rotate your phone sideways to <strong>Landscape</strong> to unlock the Keyboard &amp; Touchpad Deck.";
+      } else {
+        gateStatusMsg.innerHTML =
+          "Tap anywhere to lock your phone into <strong>Fullscreen Landscape</strong> for the Keyboard &amp; Touchpad Deck.";
       }
-      if (screen.orientation && typeof screen.orientation.lock === "function") {
-        await screen.orientation.lock("landscape").catch(() => {});
-      }
-    } catch (_) {
-      showToast("Rotate your phone sideways for landscape mode", 2000);
+      landscapeGate.hidden = false;
+    } else {
+      landscapeGate.hidden = true;
     }
   }
 
-  btnFullscreen.addEventListener("click", requestLandscapeFullscreen);
-  btnHintLandscape.addEventListener("click", requestLandscapeFullscreen);
+  async function enterFullscreenLandscape() {
+    haptic(12);
+    try {
+      const el = document.documentElement;
+      const req = el.requestFullscreen || el.webkitRequestFullscreen;
+      if (req && !document.fullscreenElement && !document.webkitFullscreenElement) {
+        await Promise.resolve(req.call(el, { navigationUI: "hide" })).catch(() => req.call(el));
+      }
+    } catch (_) {}
+
+    try {
+      if (screen.orientation && typeof screen.orientation.lock === "function") {
+        await screen.orientation.lock("landscape");
+      }
+    } catch (_) {}
+
+    sessionStorage.setItem("rp_fs_entered", "1");
+
+    // Re-check after orientation settles (~150ms on Android Chrome)
+    setTimeout(() => {
+      if (isLandscapeNow()) {
+        landscapeGate.hidden = true;
+      } else {
+        gateStatusMsg.innerHTML =
+          "Turn your phone physically sideways to <strong>Landscape</strong> (your browser does not allow automatic rotation lock).";
+      }
+    }, 180);
+  }
+
+  async function toggleFullscreenLandscape() {
+    haptic(12);
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl) {
+      try {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        if (exit) await exit.call(document);
+      } catch (_) {}
+      return;
+    }
+    await enterFullscreenLandscape();
+  }
+
+  gateTapArea.addEventListener("click", (e) => {
+    if (e.target === btnGateSkip) return;
+    enterFullscreenLandscape();
+  });
+
+  btnGateSkip.addEventListener("click", (e) => {
+    e.stopPropagation();
+    gateUserBypassed = true;
+    sessionStorage.setItem("rp_fs_entered", "1");
+    landscapeGate.hidden = true;
+  });
+
+  window.addEventListener("resize", evaluateLandscapeGate);
+  window.addEventListener("orientationchange", evaluateLandscapeGate);
+  document.addEventListener("fullscreenchange", evaluateLandscapeGate);
+
+  btnFullscreen.addEventListener("click", toggleFullscreenLandscape);
+  btnHintLandscape.addEventListener("click", enterFullscreenLandscape);
   if (hasAndroidBridge()) {
     btnFullscreen.hidden = true; // Android native shell already runs immersive sensorLandscape
   }
@@ -1898,5 +1993,6 @@
   updateHttpsMicBanner();
   const initialMode = window.location.hash === "#tvmic" ? "tvmic" : prefs.deckMode;
   setDeckMode(initialMode);
+  evaluateLandscapeGate();
   connectWebSocket();
 })();

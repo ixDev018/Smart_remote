@@ -117,6 +117,7 @@
           <button class="mini-key" data-key="VOLUME_DOWN" type="button">🔉 Vol−</button>
           <button class="mini-key" data-key="MUTE" type="button">🔇 Mute</button>
           <button class="mini-key" data-key="VOLUME_UP" type="button">🔊 Vol+</button>
+          <a class="mini-key" href="/setup" target="_blank" style="text-decoration:none;display:inline-flex;align-items:center;">? Guide</a>
           <button id="btnSettingsClose" class="mini-key primary" type="button">Done</button>
         </div>
       </div>
@@ -291,6 +292,19 @@
     </main>
 
     <div id="toast" class="toast" hidden></div>
+
+    <!-- Fullscreen Landscape Launch Gate (enforces fullscreen + landscape on mobile QR launch) -->
+    <div id="landscapeGate" class="landscape-gate" hidden>
+      <div class="gate-card" id="gateTapArea" role="button" tabindex="0">
+        <div class="gate-phone-anim" aria-hidden="true">📱</div>
+        <h2 class="gate-title">Landscape Fullscreen Required</h2>
+        <p class="gate-desc" id="gateStatusMsg">
+          Tap anywhere to lock your phone into <strong>Fullscreen Landscape</strong> for the Keyboard &amp; Touchpad Deck.
+        </p>
+        <div class="gate-cta">⛶ Tap to Enter Fullscreen Landscape</div>
+        <button id="btnGateSkip" class="gate-skip" type="button">Continue without locking</button>
+      </div>
+    </div>
   </div>
 
   <script src="/app.js"></script>

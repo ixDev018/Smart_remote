@@ -13,6 +13,7 @@ Endpoints:
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
@@ -26,10 +27,11 @@ from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from audio_receiver import AudioReceiver
+from bridge_hub import BridgeHub
 from input_controller import InputController, detect_session_type
 
 logger = logging.getLogger("remoteplus.server")
@@ -159,6 +161,8 @@ class HostConfig:
     version: str = "1.0.0"
     apps_path: Path = Path("apps.json")
     web_remote_dir: Path = Path("web_remote")
+    os_name_override: Optional[str] = None
+    session_type_override: Optional[str] = None
 
 
 def create_app(
@@ -166,15 +170,16 @@ def create_app(
     input_controller: InputController,
     audio_receiver: AudioReceiver,
     on_launch_url: Optional[Callable[[str], None]] = None,
+    bridge_hub: Optional[BridgeHub] = None,
 ) -> FastAPI:
-    """Build the FastAPI app with cleanly injected input, audio, and launcher hooks."""
+    """Build the FastAPI app with cleanly injected input, audio, launcher, and optional Docker bridge hooks."""
     app = FastAPI(title="RemotePlus Host", version=config.version)
     clients: dict[str, ConnectedClient] = {}
     active_sockets: set[WebSocket] = set()
     client_seq = 0
     web_dir = config.web_remote_dir.resolve()
-    os_name = platform.system()
-    session_type = detect_session_type()
+    os_name = config.os_name_override or platform.system()
+    session_type = config.session_type_override or detect_session_type()
 
     # Ensure apps.json exists on startup
     load_or_create_apps(config.apps_path)
@@ -214,6 +219,16 @@ def create_app(
             active_sockets.discard(sock)
 
     def build_host_info() -> dict[str, Any]:
+        eff_os = (
+            str(bridge_hub.host_state.get("os") or os_name)
+            if bridge_hub is not None and bridge_hub.control_connected
+            else os_name
+        )
+        eff_session = (
+            str(bridge_hub.host_state.get("session_type") or session_type)
+            if bridge_hub is not None and bridge_hub.control_connected
+            else session_type
+        )
         return {
             "id": config.host_id,
             "name": config.name,
@@ -221,9 +236,11 @@ def create_app(
             "port": config.port,
             "https_port": config.https_port,
             "https_url": f"https://{config.ip}:{config.https_port}" if config.https_port else None,
-            "os": os_name,
-            "session_type": session_type,
+            "os": eff_os,
+            "session_type": eff_session,
             "input_backend": input_controller.backend_name,
+            "bridge_mode": bridge_hub is not None,
+            "bridge_connected": bridge_hub.control_connected if bridge_hub is not None else False,
             "mic_ready": audio_receiver.is_ready,
             "mic_device": audio_receiver.device_name,
             "mic_device_index": getattr(audio_receiver, "device_index", None),
@@ -236,6 +253,9 @@ def create_app(
             "connected_clients": len(clients),
         }
 
+    if bridge_hub is not None:
+        bridge_hub.set_status_callback(broadcast_mic_status)
+
     def serve_web_file(filename: str, media_type: Optional[str] = None):
         target = (web_dir / filename).resolve()
         if not str(target).startswith(str(web_dir)) or not target.is_file():
@@ -246,6 +266,48 @@ def create_app(
     @app.get("/")
     async def index():
         return serve_web_file("index.html", "text/html; charset=utf-8")
+
+    @app.get("/setup")
+    async def setup_wizard():
+        return serve_web_file("setup.html", "text/html; charset=utf-8")
+
+    @app.get("/api/qr.svg")
+    async def api_qr_svg(mode: str = Query(default="auto")):
+        use_https = (mode == "https") or (mode == "auto" and bool(config.https_port))
+        if use_https and config.https_port:
+            target_url = f"https://{config.ip}:{config.https_port}"
+        else:
+            target_url = f"http://{config.ip}:{config.port}"
+
+        try:
+            import qrcode  # type: ignore
+            from qrcode.image.svg import SvgPathImage  # type: ignore
+
+            qr = qrcode.QRCode(
+                version=None,
+                error_correction=qrcode.constants.ERROR_CORRECT_M,
+                box_size=10,
+                border=3,
+            )
+            qr.add_data(target_url)
+            qr.make(fit=True)
+            img = qr.make_image(image_factory=SvgPathImage)
+            buf = io.BytesIO()
+            img.save(buf)
+            svg_text = buf.getvalue().decode("utf-8")
+            # Inject a solid crisp white background rect so dark-mode screens stay 100% scannable
+            svg_text = svg_text.replace(
+                "<path ",
+                '<rect width="100%" height="100%" fill="#ffffff"/>\n<path ',
+                1,
+            )
+            return Response(
+                content=svg_text,
+                media_type="image/svg+xml",
+                headers={"Cache-Control": "no-cache"},
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"QR generation failed: {exc}") from exc
 
     @app.get("/style.css")
     async def style_css():
@@ -293,6 +355,20 @@ def create_app(
 
     @app.get("/api/audio/devices")
     async def api_audio_devices():
+        if bridge_hub is not None:
+            res = await bridge_hub.call_rpc("list_audio_devices")
+            if not res.get("ok"):
+                return {
+                    "selected_index": audio_receiver.device_index,
+                    "selected_name": audio_receiver.device_name,
+                    "paired_mic": audio_receiver.paired_mic_name,
+                    "verified": audio_receiver.mic_verified,
+                    "ready": audio_receiver.is_ready,
+                    "streaming": audio_receiver.is_streaming,
+                    "devices": [],
+                }
+            return res.get("data", {})
+
         list_fn = getattr(audio_receiver, "list_clean_output_devices", None)
         devices = list_fn() if callable(list_fn) else []
         return {
@@ -318,6 +394,22 @@ def create_app(
 
     @app.post("/api/audio/device")
     async def api_select_audio_device(payload: AudioDeviceSelectPayload):
+        if bridge_hub is not None:
+            res = await bridge_hub.call_rpc("select_audio_device", {"device": payload.device})
+            if not res.get("ok"):
+                raise HTTPException(status_code=400, detail=res.get("error", "Bridge device switch failed"))
+            data = res.get("data", {})
+            bridge_hub._apply_host_state(data)
+            await broadcast_mic_status()
+            return {
+                "ok": True,
+                "device": audio_receiver.device_name,
+                "device_index": audio_receiver.device_index,
+                "paired_mic": audio_receiver.paired_mic_name,
+                "verified": audio_receiver.mic_verified,
+                "ready": audio_receiver.is_ready,
+            }
+
         select_fn = getattr(audio_receiver, "set_output_device", None)
         if not callable(select_fn):
             raise HTTPException(status_code=501, detail="Audio device switching unavailable")
@@ -336,6 +428,19 @@ def create_app(
 
     @app.post("/api/audio/verify")
     async def api_verify_audio_loopback():
+        if bridge_hub is not None:
+            res = await bridge_hub.call_rpc("verify_audio", timeout=8.0)
+            data = res.get("data", {})
+            if "mic_verified" in data:
+                bridge_hub._apply_host_state(data)
+            await broadcast_mic_status()
+            return {
+                "ok": bool(res.get("ok")),
+                "verified": bool(data.get("verified", res.get("ok"))),
+                "message": str(data.get("message") or res.get("error", "")),
+                "paired_mic": audio_receiver.paired_mic_name,
+            }
+
         verify_fn = getattr(audio_receiver, "verify_current_device", None)
         if not callable(verify_fn):
             raise HTTPException(status_code=501, detail="Audio loopback verification unavailable")
@@ -350,6 +455,12 @@ def create_app(
 
     @app.post("/api/audio/test-tone")
     async def api_audio_test_tone():
+        if bridge_hub is not None:
+            res = await bridge_hub.call_rpc("play_test_tone")
+            if not res.get("ok"):
+                raise HTTPException(status_code=400, detail=res.get("error", "Test tone failed"))
+            return {"ok": True, "message": str(res.get("data", {}).get("message", "Played test tone"))}
+
         tone_fn = getattr(audio_receiver, "play_test_tone", None)
         if not callable(tone_fn):
             raise HTTPException(status_code=501, detail="Test tone unavailable")
@@ -366,6 +477,11 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if on_launch_url is not None:
             on_launch_url(url)
+            return {"ok": True, "url": url}
+        if bridge_hub is not None:
+            res = await bridge_hub.call_rpc("launch_url", {"url": url})
+            if not res.get("ok"):
+                raise HTTPException(status_code=500, detail=res.get("error", "Desktop bridge could not launch URL"))
             return {"ok": True, "url": url}
         ok, detail = open_url_on_host(url)
         if not ok:
@@ -519,6 +635,17 @@ def create_app(
                     if on_launch_url is not None:
                         on_launch_url(url)
                         await ws.send_json({"type": "launch_result", "ok": True, "url": url})
+                    elif bridge_hub is not None:
+                        res = await bridge_hub.call_rpc("launch_url", {"url": url})
+                        ok = bool(res.get("ok"))
+                        await ws.send_json(
+                            {
+                                "type": "launch_result",
+                                "ok": ok,
+                                "url": url,
+                                "error": "" if ok else str(res.get("error", "Bridge launch failed")),
+                            }
+                        )
                     else:
                         logger.info("Opening URL in default browser: %s", url)
                         ok, detail = open_url_on_host(url)
@@ -574,6 +701,50 @@ def create_app(
         peer_ip = ws.client.host if ws.client else "unknown"
         session_label = f"{client} ({peer_ip})"
 
+        if bridge_hub is not None:
+            ok, detail = await bridge_hub.start_audio_relay(
+                phone_ws=ws,
+                client_name=session_label,
+                sample_rate=rate,
+                channels=channels,
+            )
+            if not ok:
+                await ws.send_json({"type": "error", "message": detail})
+                await ws.close(code=1011, reason="Audio bridge unavailable")
+                return
+
+            for rec in clients.values():
+                if rec.ip == peer_ip:
+                    rec.mic_active = True
+
+            await ws.send_json({"type": "ready", "device": detail, "rate": rate, "channels": channels})
+            try:
+                while True:
+                    packet = await ws.receive()
+                    if packet.get("type") == "websocket.disconnect":
+                        break
+                    pcm = packet.get("bytes")
+                    if pcm:
+                        bridge_hub.forward_audio_pcm(pcm)
+                    elif packet.get("text"):
+                        try:
+                            ctrl = json.loads(packet["text"])
+                            if isinstance(ctrl, dict) and ctrl.get("type") == "mic_control":
+                                audio_receiver.set_controls(
+                                    gain=ctrl.get("gain"),
+                                    muted=ctrl.get("muted"),
+                                )
+                        except Exception:
+                            pass
+            except WebSocketDisconnect:
+                pass
+            finally:
+                await bridge_hub.stop_audio_relay(session_label)
+                for rec in clients.values():
+                    if rec.ip == peer_ip:
+                        rec.mic_active = False
+            return
+
         ok, detail = audio_receiver.start_session(
             client_name=session_label,
             sample_rate=rate,
@@ -623,5 +794,21 @@ def create_app(
             for rec in clients.values():
                 if rec.ip == peer_ip:
                     rec.mic_active = False
+
+    if bridge_hub is not None:
+
+        @app.websocket("/ws/bridge/control")
+        async def bridge_control_ws(ws: WebSocket, token: str = Query(default="")):
+            if not bridge_hub.validate_token(token):
+                await ws.close(code=4403, reason="Invalid bridge token")
+                return
+            await bridge_hub.handle_control_ws(ws)
+
+        @app.websocket("/ws/bridge/audio")
+        async def bridge_audio_ws(ws: WebSocket, token: str = Query(default="")):
+            if not bridge_hub.validate_token(token):
+                await ws.close(code=4403, reason="Invalid bridge token")
+                return
+            await bridge_hub.handle_audio_ws(ws)
 
     return app

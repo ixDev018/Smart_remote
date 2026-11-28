@@ -5,6 +5,13 @@ __pycache__/
 .pytest_cache/
 tv-box-host/.remoteplus_host_id
 tv-box-host/.certs/
+tv-box-host/data/
+
+# Desktop Executable Build Artifacts
+desktop-launcher/build/
+desktop-launcher/dist/
+desktop-launcher/*.spec
+remoteplus-launcher.log
 
 # Android / Gradle
 android-remote/.gradle/

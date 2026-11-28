@@ -1144,6 +1144,83 @@ html, body {
   border-color: var(--teal);
 }
 
+/* ==================== FULLSCREEN LANDSCAPE LAUNCH GATE ==================== */
+.landscape-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: radial-gradient(circle at center, #121c34 0%, #07090e 72%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.gate-card {
+  width: 100%;
+  max-width: 380px;
+  padding: 26px 22px 20px;
+  border-radius: 22px;
+  background: rgba(17, 22, 34, 0.94);
+  border: 1px solid rgba(59, 130, 246, 0.55);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.7);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  cursor: pointer;
+}
+
+.gate-phone-anim {
+  font-size: 46px;
+  line-height: 1;
+  animation: rotatePhone 2.2s ease-in-out infinite;
+}
+
+@keyframes rotatePhone {
+  0%, 15% { transform: rotate(0deg); }
+  45%, 70% { transform: rotate(-90deg); }
+  90%, 100% { transform: rotate(0deg); }
+}
+
+.gate-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.gate-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+
+.gate-cta {
+  width: 100%;
+  margin-top: 4px;
+  padding: 13px 16px;
+  border-radius: 13px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+}
+
+.gate-skip {
+  margin-top: 2px;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 6px 10px;
+}
+
 /* ==================== TOAST ==================== */
 .toast {
   position: fixed;

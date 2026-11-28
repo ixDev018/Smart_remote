@@ -1,4 +1,4 @@
-const CACHE_NAME = "remoteplus-pwa-v7";
+const CACHE_NAME = "remoteplus-pwa-v8";
 const SHELL_ASSETS = [
   "/",
   "/style.css",

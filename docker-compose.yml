@@ -1,0 +1,21 @@
+services:
+  remoteplus-server:
+    build:
+      context: ./tv-box-host
+      dockerfile: Dockerfile
+    container_name: remoteplus-server
+    restart: unless-stopped
+    ports:
+      - "${REMOTEPLUS_HTTP_PORT:-8765}:8765"
+      - "${REMOTEPLUS_HTTPS_PORT:-8443}:8443"
+    environment:
+      - REMOTEPLUS_BRIDGE_MODE=1
+      - REMOTEPLUS_HOST_IP=${REMOTEPLUS_HOST_IP:-127.0.0.1}
+      - REMOTEPLUS_HOST_NAME=${REMOTEPLUS_HOST_NAME:-RemotePlus-PC}
+      - REMOTEPLUS_HOST_OS=${REMOTEPLUS_HOST_OS:-Windows}
+      - REMOTEPLUS_BRIDGE_TOKEN=${REMOTEPLUS_BRIDGE_TOKEN:-}
+      - REMOTEPLUS_APPS_PATH=/app/data/apps.json
+    volumes:
+      - ./tv-box-host/data:/app/data
+      - ./tv-box-host/.certs:/app/.certs
+      - ./tv-box-host/web_remote:/app/web_remote:ro
