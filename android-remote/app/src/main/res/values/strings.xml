@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RemotePlus</string>
+    <string name="hub_subtitle">Virtual Touchpad, Keyboard &amp; Mic over Wi-Fi</string>
+    <string name="scanning_wifi">Scanning local Wi-Fi…</string>
+    <string name="wifi_disconnected">Wi-Fi is not connected</string>
+    <string name="auto_connect_label">Auto-connect to last online PC</string>
+    <string name="devices_section_title">Discovered &amp; Saved Devices</string>
+    <string name="refresh">Scan</string>
+    <string name="empty_devices_title">No PCs found yet</string>
+    <string name="empty_devices_body">Run the RemotePlus receiver on your Windows or Linux PC connected to the same Wi-Fi network. It will appear here automatically.</string>
+    <string name="manual_ip_hint">Manual IP (e.g. 192.168.1.42:8765)</string>
+    <string name="connect">Connect</string>
+    <string name="retry">Retry</string>
+    <string name="choose_device">Switch Device</string>
+    <string name="connecting_to">Connecting to %1$s…</string>
+    <string name="connection_lost_title">Connection interrupted</string>
+    <string name="forget_device">Remove saved device</string>
+    <string name="voice_prompt">Speak to type on %1$s</string>
+    <string name="mic_permission_needed">Microphone permission is required for Live Virtual Mic</string>
+</resources>

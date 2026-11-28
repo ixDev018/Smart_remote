@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#090b10" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>RemotePlus Landscape Deck</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+
+    <!-- ==================== COMPACT LANDSCAPE TOP BAR ==================== -->
+    <header class="top-bar">
+      <div class="host-pill" id="hostPill">
+        <span class="status-dot" id="connDot"></span>
+        <span class="host-name" id="hostName">Connecting…</span>
+        <span class="host-sub" id="hostSub">Wi-Fi</span>
+        <button id="btnSwitchDevice" class="bar-btn compact" type="button" hidden>Devices</button>
+      </div>
+
+      <!-- Mode Switcher -->
+      <nav class="mode-tabs" aria-label="Deck layout">
+        <button class="mode-btn active" data-mode="split" type="button">Split</button>
+        <button class="mode-btn" data-mode="pad" type="button">Pad</button>
+        <button class="mode-btn" data-mode="keys" type="button">Keys</button>
+        <button class="mode-btn" data-mode="tvmic" type="button">TV &amp; Mic</button>
+      </nav>
+
+      <!-- Quick Controls -->
+      <div class="top-actions">
+        <button id="btnSwapSides" class="bar-btn icon" type="button" title="Swap Keyboard & Touchpad sides">⇄</button>
+        <button id="btnQuickIme" class="bar-btn icon" type="button" title="Phone soft keyboard / paste text">⌨</button>
+        <button id="btnQuickDictate" class="bar-btn icon" type="button" title="Voice-to-Text dictation">🗣</button>
+        <button id="btnHeaderMic" class="bar-btn mic-pill" type="button" title="Toggle Live Virtual Mic">
+          <span class="mic-dot"></span>
+          <span id="headerMicLabel">Mic</span>
+        </button>
+        <button id="btnFullscreen" class="bar-btn icon" type="button" title="Fullscreen Landscape">⛶</button>
+        <button id="btnSettingsToggle" class="bar-btn icon" type="button" title="Settings">⚙</button>
+      </div>
+    </header>
+
+    <!-- Disconnected / Host Offline Banner -->
+    <div id="offlineBanner" class="offline-banner" hidden>
+      <span>Disconnected from PC host — make sure <code>main.py</code> is running on your PC.</span>
+      <button id="btnReconnectNow" class="mini-pill" type="button">Reconnect</button>
+    </div>
+
+    <!-- Portrait Orientation Tip (auto-shown only when held vertically) -->
+    <div id="portraitHint" class="portrait-hint">
+      <span>Rotate phone sideways for full Landscape Keyboard + Touchpad Deck</span>
+      <button id="btnHintLandscape" class="mini-pill" type="button">Go Landscape</button>
+    </div>
+
+    <!-- Floating Phone IME / Compose & Send Overlay -->
+    <div id="imeOverlay" class="floating-drawer ime-drawer" hidden>
+      <div class="drawer-row">
+        <button id="btnImeModeLive" class="seg-mini active" type="button">Live IME</button>
+        <button id="btnImeModeCompose" class="seg-mini" type="button">Compose &amp; Send</button>
+        <div class="spacer"></div>
+        <button id="btnImeClose" class="mini-key" type="button">✕</button>
+      </div>
+      <div id="imeLiveRow" class="drawer-row">
+        <input
+          id="imeLiveInput"
+          class="drawer-input"
+          type="text"
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="off"
+          spellcheck="false"
+          placeholder="Use phone Gboard / swipe typing directly onto PC…"
+        />
+        <button id="btnImeBksp" class="mini-key" type="button">⌫</button>
+        <button id="btnImeEnter" class="mini-key primary" type="button">↵</button>
+      </div>
+      <div id="imeComposeRow" class="drawer-row" hidden>
+        <input
+          id="imeComposeInput"
+          class="drawer-input"
+          type="text"
+          placeholder="Type or paste text/URL, then hit Send…"
+        />
+        <button id="btnImeSend" class="mini-key primary" type="button">Send</button>
+      </div>
+    </div>
+
+    <!-- Floating Settings Overlay -->
+    <div id="settingsPopover" class="floating-drawer settings-drawer" hidden>
+      <div class="settings-grid">
+        <div class="setting-item">
+          <label for="sensitivitySlider">Cursor Speed <strong id="sensitivityVal">1.6×</strong></label>
+          <input id="sensitivitySlider" type="range" min="0.5" max="3.5" step="0.1" value="1.6" />
+        </div>
+        <div class="setting-item">
+          <label for="scrollSpeedSlider">Scroll Speed <strong id="scrollSpeedVal">1.0×</strong></label>
+          <input id="scrollSpeedSlider" type="range" min="0.4" max="2.5" step="0.1" value="1.0" />
+        </div>
+        <label class="setting-check">
+          <input id="naturalScrollToggle" type="checkbox" checked />
+          <span>Natural 2-finger scroll</span>
+        </label>
+        <label class="setting-check">
+          <input id="autoEnterDictation" type="checkbox" />
+          <span>Auto-Enter after dictation</span>
+        </label>
+        <label class="setting-check">
+          <input id="swapSidesToggle" type="checkbox" />
+          <span>Touchpad on left side</span>
+        </label>
+        <div class="setting-vol-row">
+          <button class="mini-key" data-key="VOLUME_DOWN" type="button">🔉 Vol−</button>
+          <button class="mini-key" data-key="MUTE" type="button">🔇 Mute</button>
+          <button class="mini-key" data-key="VOLUME_UP" type="button">🔊 Vol+</button>
+          <button id="btnSettingsClose" class="mini-key primary" type="button">Done</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Floating Add / Edit Quick Launch App Overlay -->
+    <div id="appEditorDrawer" class="floating-drawer app-editor-drawer" hidden>
+      <div class="drawer-row">
+        <strong id="appEditorTitle" class="drawer-title">Add Quick Launch App</strong>
+        <div class="spacer"></div>
+        <button id="btnAppEditorClose" class="mini-key" type="button">✕</button>
+      </div>
+      <div class="app-editor-fields">
+        <input
+          id="appEditName"
+          class="drawer-input"
+          type="text"
+          maxlength="60"
+          placeholder="App name (e.g. YouTube, Twitch, Plex)"
+        />
+        <input
+          id="appEditUrl"
+          class="drawer-input"
+          type="url"
+          placeholder="Link URL (e.g. https://www.youtube.com)"
+        />
+      </div>
+      <div class="drawer-row">
+        <button id="btnAppDelete" class="mini-key danger" type="button" hidden>Delete</button>
+        <div class="spacer"></div>
+        <button id="btnAppCancel" class="mini-key" type="button">Cancel</button>
+        <button id="btnAppSave" class="mini-key" type="button">Save</button>
+        <button id="btnAppSaveAndGo" class="mini-key primary" type="button">Save &amp; Go ↗</button>
+      </div>
+    </div>
+
+    <!-- ==================== MAIN DECK STAGE ==================== -->
+    <main class="stage">
+
+      <!-- DECK 1: SPLIT / PAD / KEYS (LANDSCAPE HARDWARE KEYBOARD + TOUCHPAD) -->
+      <section id="deckWorkspace" class="deck-workspace mode-split">
+
+        <!-- Left (or Swapped Right): Full Hardware Keyboard Emulator -->
+        <div id="keyboardPane" class="keyboard-pane">
+          <div id="keyboardGrid" class="kbd-grid" aria-label="PC Keyboard Emulator"></div>
+        </div>
+
+        <!-- Right (or Swapped Left): Precision Touchpad + Click Buttons -->
+        <div id="touchpadPane" class="touchpad-pane">
+          <div id="touchpad" class="touchpad-surface" aria-label="Virtual Touchpad">
+            <div id="touchGlow" class="touch-glow"></div>
+            <div class="touchpad-watermark">
+              <div class="watermark-title">Touchpad</div>
+              <div class="watermark-sub">1F move · Tap click · 2F tap right-click · 2F scroll · Double-tap hold drag</div>
+            </div>
+            <div id="dragBadge" class="drag-badge" hidden>DRAG</div>
+          </div>
+
+          <div class="mouse-buttons">
+            <button id="btnLeftClick" class="mouse-btn" type="button">Left</button>
+            <button id="btnMidClick" class="mouse-btn mid" type="button">Mid</button>
+            <button id="btnRightClick" class="mouse-btn" type="button">Right</button>
+          </div>
+        </div>
+
+      </section>
+
+      <!-- DECK 2: TV D-PAD + APPS + DUAL VIRTUAL MIC (2-COLUMN LANDSCAPE) -->
+      <section id="deckTvMic" class="deck-tvmic" hidden>
+
+        <!-- Left Column: TV Remote D-Pad + Apps -->
+        <div class="tvmic-col card">
+          <div class="dpad-row">
+            <div class="dpad-ring">
+              <button class="dpad-btn up" data-key="UP" type="button" aria-label="Up">▲</button>
+              <button class="dpad-btn down" data-key="DOWN" type="button" aria-label="Down">▼</button>
+              <button class="dpad-btn left" data-key="LEFT" type="button" aria-label="Left">◀</button>
+              <button class="dpad-btn right" data-key="RIGHT" type="button" aria-label="Right">▶</button>
+              <button class="dpad-ok" data-key="ENTER" type="button">OK</button>
+            </div>
+
+            <div class="tv-side-controls">
+              <button class="tv-pill" data-key="BACK" type="button">↩ Back</button>
+              <button class="tv-pill accent" data-key="HOME" type="button">⌂ Home</button>
+              <button class="tv-pill" data-key="MEDIA_PLAY_PAUSE" type="button">⏯ Play</button>
+              <div class="tv-vol-grid">
+                <button class="tv-pill" data-key="VOLUME_DOWN" type="button">🔉</button>
+                <button class="tv-pill" data-key="MUTE" type="button">🔇</button>
+                <button class="tv-pill" data-key="VOLUME_UP" type="button">🔊</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="apps-section">
+            <div class="apps-header">
+              <div class="card-label">Quick Launch Apps</div>
+              <div class="apps-header-actions">
+                <button id="btnAddApp" class="apps-action-btn primary" type="button">+ Add</button>
+                <button id="btnEditApps" class="apps-action-btn" type="button">Edit</button>
+              </div>
+            </div>
+            <div class="quick-url-row">
+              <input
+                id="quickUrlInput"
+                class="quick-url-input"
+                type="url"
+                placeholder="Open any website URL on PC (e.g. youtube.com)…"
+              />
+              <button id="btnQuickUrlGo" class="apps-action-btn primary go-btn" type="button">Go ↗</button>
+            </div>
+            <div id="appLauncherBar" class="apps-bar">
+              <span class="empty-apps">Waiting for host apps…</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Column: Live Virtual Mic + Voice-to-Text Dictation -->
+        <div class="tvmic-col card mic-col">
+          <div class="mic-header-row">
+            <div>
+              <div class="card-title">Phone as PC Microphone</div>
+              <div class="card-sub" id="liveMicStatus">Off · 48 kHz PCM over Wi-Fi</div>
+            </div>
+            <span class="badge" id="pcMicBadge">Checking PC…</span>
+          </div>
+
+          <!-- Shown automatically in mobile browsers over plain HTTP -->
+          <div id="httpsMicBanner" class="https-banner" hidden>
+            <span>Browser blocks mic on HTTP — switch to local HTTPS once (tap Advanced → Proceed).</span>
+            <button id="btnOpenHttps" class="mini-pill" type="button">🔒 Switch to HTTPS</button>
+          </div>
+
+          <div class="mic-center-row">
+            <button id="btnLiveMicToggle" class="mic-orb" type="button">
+              <span class="mic-orb-icon">🎙</span>
+              <span class="mic-orb-label" id="micOrbLabel">Go Live</span>
+            </button>
+
+            <div class="mic-right-controls">
+              <div class="vu-bar-track" aria-label="Audio level">
+                <div id="vuBarFill" class="vu-bar-fill"></div>
+              </div>
+              <div class="gain-wrap">
+                <label for="micGainSlider">Gain <strong id="micGainVal">1.0×</strong></label>
+                <input id="micGainSlider" type="range" min="0.2" max="2.5" step="0.1" value="1.0" />
+              </div>
+              <div class="mic-btn-row">
+                <button id="btnLiveMicMute" class="tv-pill" type="button" disabled>Mute</button>
+                <button id="btnDictateBig" class="tv-pill primary" type="button">🗣 Dictate</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- PC Virtual Audio Target Selector + Verify & Test -->
+          <div class="pc-audio-row">
+            <select id="pcAudioDeviceSelect" class="audio-select" aria-label="PC virtual audio output">
+              <option value="">Loading PC audio devices…</option>
+            </select>
+            <button id="btnVerifyPcMic" class="mini-key" type="button" title="Verify loopback reaches Windows/Linux Microphone">✓ Verify</button>
+            <button id="btnTestPcTone" class="mini-key" type="button" title="Play a short beep into selected PC virtual cable">🔊 Test</button>
+          </div>
+
+          <div id="lastDictationBox" class="last-dictation" hidden>
+            <span id="lastDictationText"></span>
+            <button id="btnResendDictation" class="mini-key" type="button">Resend</button>
+          </div>
+          <p class="mic-note" id="micHintNote"></p>
+        </div>
+
+      </section>
+
+    </main>
+
+    <div id="toast" class="toast" hidden></div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

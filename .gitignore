@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+tv-box-host/.remoteplus_host_id
+tv-box-host/.certs/
+
+# Android / Gradle
+android-remote/.gradle/
+android-remote/.idea/
+android-remote/local.properties
+android-remote/build/
+android-remote/app/build/
+*.iml
+*.keystore
+*.jks

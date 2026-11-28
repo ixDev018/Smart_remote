@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Allow cleartext HTTP/WS traffic to local LAN hosts (arbitrary private IPs such as
+    192.168.x.x, 10.x.x.x, 172.16-31.x.x, or local mDNS hostnames).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

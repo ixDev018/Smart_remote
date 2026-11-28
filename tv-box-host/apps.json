@@ -1,0 +1,12 @@
+[
+  {
+    "name": "YouTube",
+    "url": "https://www.youtube.com",
+    "user_agent": ""
+  },
+  {
+    "name": "HDToday",
+    "url": "https://hhdtoday.tv/home",
+    "user_agent": ""
+  }
+]
